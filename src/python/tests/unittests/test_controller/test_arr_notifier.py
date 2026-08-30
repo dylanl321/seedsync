@@ -163,6 +163,7 @@ class TestArrNotifier(unittest.TestCase):
             self.assertEqual(api_key, "key1")
             self.assertEqual(payload["name"], "DownloadedEpisodesScan")
             self.assertEqual(payload["path"], "/media/tv/Show.S01E01.mkv")
+            self.assertEqual(payload["importMode"], "Copy")
 
     def test_radarr_fires_with_correct_command(self):
         radarr = ArrInstance(name="Radarr — Anime", kind="radarr", url="http://r", api_key="key2")
@@ -177,6 +178,7 @@ class TestArrNotifier(unittest.TestCase):
             self.assertIn("Radarr", args[0])
             self.assertEqual(args[3]["name"], "DownloadedMoviesScan")
             self.assertEqual(args[3]["path"], "/media/anime/Show.S01E01.mkv")
+            self.assertEqual(args[3]["importMode"], "Copy")
 
     def test_multiple_targets_attached_to_one_pair(self):
         sonarr = ArrInstance(name="Sonarr — TV", kind="sonarr", url="http://s", api_key="k1")
