@@ -243,21 +243,22 @@ class LftpJobStatusParser:
         statuses: list[LftpJobStatus] = []
         # Strip ANSI escape codes that may be present in terminal output
         output = self._strip_ansi_codes(output)
-        # Phase 1: Strip junk before the first 'jobs -v' command echo.
-        # The pexpect buffer may contain lftp progress output before the echo.
-        idx = output.find("jobs -v")
-        if idx >= 0:
-            output = output[idx + len("jobs -v") :]
-        # Phase 2: Remove any remaining 'jobs -v' echoes before line splitting.
+        # A standalone command echo marks the start of the requested status;
+        # discard asynchronous progress output that arrived before it. Do not
+        # match an echo interleaved mid-line because that prefix is valid data.
+        standalone_echo = re.search(r"(?m)^[ \t]*jobs -v[ \t]*\r?\n", output)
+        if standalone_echo:
+            output = output[standalone_echo.end() :]
+        # Remove 'jobs -v' echoes before line splitting.
         # pexpect echoes the command back, and when lftp is writing status data
         # simultaneously, the echo can be interleaved mid-line, splitting
         # filenames across lines. Stripping before splitting reconstructs them.
-        # The echo only ever appears at a line boundary, so anchor the removal
-        # there: strip echo+newline pairs (rejoins a filename split across the
-        # break) and standalone echo lines. This avoids deleting a literal
-        # 'jobs -v' that is part of a real filename (e.g. 'My.jobs -v.Release').
-        output = output.replace("jobs -v\n", "")
-        output = re.sub(r"(?m)^[ \t]*jobs -v[ \t]*$", "", output)
+        # Strip echo+newline pairs (rejoins a filename split across the break)
+        # and standalone echo lines. Do not slice at the first echo: it may be
+        # interleaved after valid status output. This also avoids deleting a
+        # literal 'jobs -v' inside a real filename (e.g. 'My.jobs -v').
+        output = re.sub(r"jobs -v\r?\n", "", output)
+        output = re.sub(r"(?m)^[ \t]*jobs -v[ \t]*\r?$", "", output)
         lines = [s.strip() for s in output.splitlines()]
         lines = list(filter(None, lines))  # remove blank lines
         # remove any remaining log line
