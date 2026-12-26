@@ -2,10 +2,12 @@
 
 import os
 import unittest
+from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
 
 from common import AppError
 from controller.command_pipeline import CommandPipeline
+from controller.commands import Command
 from controller.persist_keys import persist_key
 from lftp import LftpError
 from model import ModelFile
@@ -404,6 +406,68 @@ class TestCommandPipelineHelpers(unittest.TestCase):
         error_messages = [c.args[0] % c.args[1:] for c in pipeline._logger.error.call_args_list]
         dead_reports = [m for m in error_messages if "has died" in m]
         self.assertEqual(2, len(dead_reports), error_messages)
+
+    def _propagate_lftp_error(self, message):
+        pc = self._make_pair_context("pair-1")
+        pc.lftp.raise_pending_error.side_effect = LftpError(message)
+        pipeline = self._make_pipeline([pc])
+        pipeline.propagate_exceptions()
+        return pipeline
+
+    def test_propagate_exceptions_survives_missing_remote_file(self):
+        """A remote file that vanished fails its own transfer, not the engine."""
+        for message in (
+            "mirror: Access failed: No such file (/remote/Show.S01)",
+            "pget: Access failed: 550 /remote/a.mkv: No such file or directory",
+        ):
+            with self.subTest(message=message):
+                pipeline = self._propagate_lftp_error(message)
+                pipeline._logger.warning.assert_called_once()
+
+    def test_propagate_exceptions_missing_file_does_not_hide_permanent_error(self):
+        missing = "mirror: Access failed: No such file (/remote/Show.S01)"
+        for other in ("Login failed: 530", "mirror: Access failed: Permission denied (/remote)"):
+            with self.subTest(other=other), self.assertRaises(AppError):
+                self._propagate_lftp_error(f"{missing}\n{other}")
+
+    # --- queueing a file whose remote delete is not confirmed yet ---
+
+    def _run(self, pipeline, action):
+        pipeline.queue(Command(action, "Show.S01", pair_id="pair-1"))
+        pipeline.step()
+
+    @patch("controller.command_pipeline.DeleteRemoteProcess")
+    def test_queue_refused_until_scan_after_remote_delete(self, mock_delete):
+        pc = self._make_pair_context("pair-1")
+        pc.remote_scan_time = None
+        pipeline = self._make_pipeline([pc])
+        pipeline._context.config.general.exclude_patterns = ""
+        file = ModelFile("Show.S01", True, pair_id="pair-1")
+        file.remote_size = 100
+        file.state = ModelFile.State.DOWNLOADED
+        pipeline._registry.get_file.return_value = file
+
+        self._run(pipeline, Command.Action.DELETE_REMOTE)
+        mock_delete.return_value.start.assert_called_once()
+
+        # Half-deleted directory seen by a scan: delete still running
+        file.state = ModelFile.State.DEFAULT
+        file.remote_size = 40
+        pc.remote_scan_time = datetime.now()
+        self._run(pipeline, Command.Action.QUEUE)
+        pc.lftp.queue.assert_not_called()
+
+        # Delete finished, but the newest scan started before that
+        mock_delete.return_value.is_alive.return_value = False
+        pipeline.cleanup()
+        pc.remote_scan_process.force_scan.assert_called_once()
+        self._run(pipeline, Command.Action.QUEUE)
+        pc.lftp.queue.assert_not_called()
+
+        # A later scan still lists the file (delete failed or it came back)
+        pc.remote_scan_time = datetime.now() + timedelta(seconds=1)
+        self._run(pipeline, Command.Action.QUEUE)
+        pc.lftp.queue.assert_called_once()
 
     def test_propagate_exceptions_reraises_permanent_lftp_error(self):
         """A permanent lftp credential failure must still raise AppError so the

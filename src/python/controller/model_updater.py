@@ -446,6 +446,8 @@ class ModelUpdater:
 
         if latest_remote_scan is not None:
             pc.remote_scan_received = True
+            if not latest_remote_scan.failed:
+                pc.remote_scan_time = latest_remote_scan.timestamp
         if latest_local_scan is not None:
             pc.local_scan_received = True
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import os
 from collections.abc import Callable
+from datetime import datetime
 from queue import Queue
 
 from common import AppError, Context, MultiprocessingLogger
@@ -72,6 +73,11 @@ class CommandPipeline:
         self.active_move_processes: list[MoveProcess] = []
         # Use composite keys (pair_id:name) to avoid collisions across pairs
         self.moved_file_keys: set[str] = set()
+
+        # Remote deletes by persist key: None while running, then the finish time.
+        # Until a remote scan starts after that time, the model may still show a
+        # half-deleted file whose changed size makes auto-queue download it again.
+        self._remote_deletes: dict[str, datetime | None] = {}
 
         # Track files with pending validation so extraction-completion doesn't race the move
         self.pending_validation_keys: set[str] = set()
@@ -154,6 +160,9 @@ class CommandPipeline:
         if file.remote_size is None:
             _notify_failure(command, f"File '{command.filename}' does not exist remotely")
             return False
+        if self._is_remote_delete_unconfirmed(file.name, pc):
+            _notify_failure(command, f"File '{command.filename}' is being deleted remotely")
+            return False
         try:
             exclude = parse_exclude_patterns(self._context.config.general.exclude_patterns)
             pc.lftp.queue(file.name, file.is_dir, exclude_patterns=exclude)
@@ -161,6 +170,17 @@ class CommandPipeline:
             _notify_failure(command, f"Lftp error: {e!s}")
             return False
         return True
+
+    def _is_remote_delete_unconfirmed(self, file_name: str, pc: PairContext) -> bool:
+        """True until a remote scan has started after the file's last remote delete finished."""
+        key = persist_key(pc.pair_id, file_name)
+        if key not in self._remote_deletes:
+            return False
+        finished = self._remote_deletes[key]
+        if finished is None or pc.remote_scan_time is None or pc.remote_scan_time <= finished:
+            return True
+        del self._remote_deletes[key]
+        return False
 
     def _handle_stop(
         self,
@@ -305,9 +325,16 @@ class CommandPipeline:
             file_name=file.name,
         )
         process.set_mp_log_queue(self._mp_logger.queue, self._mp_logger.log_level)
-        command_wrapper = CommandProcessWrapper(process=process, post_callback=pc.remote_scan_process.force_scan)
+        delete_key = persist_key(pc.pair_id, file.name)
+
+        def post_callback(_key: str = delete_key, _pc: PairContext = pc) -> None:
+            self._remote_deletes[_key] = datetime.now()
+            _pc.remote_scan_process.force_scan()
+
+        command_wrapper = CommandProcessWrapper(process=process, post_callback=post_callback)
         self.active_command_processes.append(command_wrapper)
         command_wrapper.process.start()
+        self._remote_deletes[delete_key] = None
         return True
 
     def _handle_validate(
@@ -427,6 +454,14 @@ class CommandPipeline:
             for pc in self._pair_contexts:
                 pc.local_scan_process.force_scan()
 
+    @staticmethod
+    def _is_permanent_lftp_error(error: str) -> bool:
+        """True for errors that every transfer would hit. A missing remote file only fails its own transfer."""
+        return any(
+            "Login failed" in line or ("Access failed" in line and "No such file" not in line)
+            for line in error.splitlines()
+        )
+
     def propagate_exceptions(self):
         """
         Propagate any exceptions from child processes/threads to this thread
@@ -437,8 +472,7 @@ class CommandPipeline:
                 pc.lftp.raise_pending_error()
             except LftpError as e:
                 error_str = str(e)
-                permanent_patterns = ["Login failed", "Access failed"]
-                if any(p in error_str for p in permanent_patterns):
+                if self._is_permanent_lftp_error(error_str):
                     raise AppError(error_str) from e
                 self._logger.warning(f"Caught lftp error: {error_str}")
             pc.active_scan_process.propagate_exception()
