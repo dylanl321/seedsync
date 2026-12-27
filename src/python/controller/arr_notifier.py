@@ -107,7 +107,8 @@ class ArrNotifier(IModelListener):
     def _fire_scan(self, service: str, base_url: str, api_key: str, command_name: str, path: str):
         """Fire-and-forget POST on the executor."""
         url = base_url.rstrip("/") + "/api/v3/command"
-        payload = {"name": command_name, "path": path}
+        # SeedSync owns staging cleanup; *arr must not move or delete downloaded payloads.
+        payload = {"name": command_name, "path": path, "importMode": "Copy"}
         try:
             future = self._executor.submit(self._send_post, service, url, api_key, payload)
         except RuntimeError:

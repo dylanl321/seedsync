@@ -1810,13 +1810,44 @@ class TestLftpJobStatusParser(unittest.TestCase):
             "sftp://someone:@localhost/home/someone\n"
             "Queue is stopped.\n"
             "Commands queued:\n"
-            " 1. mirror -c /tmp/test_lftp/remote/My.jobs -v.Release /tmp/test_lftp/local/\n"
+            ' 1. mirror -c "/tmp/test_lftp/remote/My.jobs -v" /tmp/test_lftp/local/\n'
         )
         parser = LftpJobStatusParser()
         statuses = parser.parse(output)
         self.assertEqual(1, len(statuses))
-        self.assertEqual("My.jobs -v.Release", statuses[0].name)
+        self.assertEqual("My.jobs -v", statuses[0].name)
         self.assertEqual(LftpJobStatus.State.QUEUED, statuses[0].state)
+
+    def test_interleaved_command_echo_preserves_status_prefix(self):
+        """A command echo interleaved mid-path must not discard earlier status output."""
+        output = (
+            "[0] queue (sftp://someone:@localhost)\n"
+            "sftp://someone:@localhost/home/someone\n"
+            "Queue is stopped.\n"
+            "Commands queued:\n"
+            ' 1. mirror -c "/remote/first" "/downloads/seedbox/radarr/"\n'
+            ' 2. mirror -c "/remote/second" "/downloadsjobs -v\n'
+            '/seedbox/radarr/"\n'
+        )
+        parser = LftpJobStatusParser()
+        statuses = parser.parse(output)
+        self.assertEqual(2, len(statuses))
+        self.assertEqual(["first", "second"], [status.name for status in statuses])
+
+    def test_interleaved_command_echo_with_crlf_preserves_status_prefix(self):
+        """An interleaved command echo may use the PTY's CRLF line ending."""
+        output = (
+            "[0] queue (sftp://someone:@localhost)\n"
+            "sftp://someone:@localhost/home/someone\n"
+            "Queue is stopped.\n"
+            "Commands queued:\n"
+            ' 1. mirror -c "/remote/first" "/downloadsjobs -v\r\n'
+            '/seedbox/radarr/"\n'
+        )
+        parser = LftpJobStatusParser()
+        statuses = parser.parse(output)
+        self.assertEqual(1, len(statuses))
+        self.assertEqual("first", statuses[0].name)
 
     def test_eta_with_digitless_unit_does_not_raise(self):
         """A malformed ETA unit (e.g. 'eta:m') must not abort the whole status parse.

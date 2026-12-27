@@ -1,10 +1,12 @@
 # Copyright 2017, Inderpreet Singh, All rights reserved.
 
 import unittest
+from datetime import datetime
 from unittest.mock import MagicMock
 
 from controller.model_updater import ModelUpdater
 from controller.persist_keys import KEY_SEP, persist_key
+from controller.scan import ScannerResult
 
 
 class TestSyncPersistToAllBuilders(unittest.TestCase):
@@ -48,6 +50,21 @@ class TestSyncPersistToAllBuilders(unittest.TestCase):
         persist.corrupt_file_names = corrupt or set()
         persist.move_failed_file_names = move_failed or set()
         return persist
+
+    def test_remote_scan_time_tracks_successful_scans_only(self):
+        pc = self._make_pair_context("abc")
+        pc.prev_downloading_file_names = set()
+        pc.lftp.status.return_value = []
+        updater = self._make_updater([pc], self._make_persist())
+        good, bad = datetime(2026, 1, 1), datetime(2026, 1, 2)
+        for result in (
+            ScannerResult(timestamp=good, files=[]),
+            ScannerResult(timestamp=bad, files=[], failed=True, error_message="ssh"),
+            None,
+        ):
+            pc.remote_scan_process.pop_latest_result.return_value = result
+            updater._update_pair_model_state(pc, None, None)
+            self.assertEqual(good, pc.remote_scan_time)
 
     def test_filters_downloaded_keys_by_pair_id_prefix(self):
         pc_abc = self._make_pair_context("abc")

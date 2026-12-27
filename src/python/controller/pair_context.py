@@ -9,6 +9,7 @@ Extracted from controller.py as part of the controller decomposition
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 
 from common import AppError, Config, Constants, Context
 from lftp import Lftp
@@ -53,6 +54,8 @@ class PairContext:
     pending_completion: set[str] = field(default_factory=set[str])
     remote_scan_received: bool = False
     local_scan_received: bool = False
+    # Start time of the newest successful remote scan
+    remote_scan_time: datetime | None = None
 
     # Temporary storage for latest scan results (set during ModelUpdater._update_pair_model_state)
     latest_remote_scan: ScannerResult | None = None
